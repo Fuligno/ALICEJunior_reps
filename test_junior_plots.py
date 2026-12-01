@@ -7,7 +7,7 @@ import tempfile
 import unittest
 import warnings
 import pandas as pd
-from JuniorPlotSuite import load_inputs, snapshot, summary, continent_summary, category
+from JuniorPlotSuite import load_inputs, snapshot, summary, continent_summary, category, canonical_country
 from JuniorData import reference_dates
 
 
@@ -144,6 +144,85 @@ class PlotsTest(unittest.TestCase):
         for label, expected in [('B.Sc. students', 'BSc'), ('MSc', 'MSc'), ('Ph.D. student', 'PhD'), ('Postdoc (<= 5 years after PhD)', 'Postdoc')]:
             self.assertEqual(category(label), expected)
         self.assertEqual(reference_dates(date(2024, 2, 29), 2), [date(2023, 2, 28), date(2024, 2, 29)])
+
+    def test_slovak_republic_continent_alias(self):
+        table = pd.DataFrame({
+            'Active members': [10, 20, 5],
+            'Scientific Juniors': [4, 6, 2],
+        }, index=['Slovak Republic', 'Slovakia', 'Japan'])
+        regions = continent_summary(table, {})
+        self.assertEqual(regions.loc['Europe', 'Active members'], 30)
+        self.assertEqual(regions.loc['Europe', 'Scientific Juniors'], 10)
+        self.assertEqual(regions.loc['ALICE total', 'Active members'], 35)
+        # Grouping for continent plots does not rename dataset country labels.
+        self.assertEqual(table.index.tolist(), ['Slovak Republic', 'Slovakia', 'Japan'])
+        overridden = continent_summary(table, {'Slovak Republic': 'Custom area'})
+        self.assertEqual(overridden.loc['Custom area', 'Active members'], 30)
+
+    def test_country_synonyms_have_stable_labels(self):
+        examples = {
+            '  slovak   republic ': 'Slovakia', 'SLOVAKIA': 'Slovakia',
+            'Czechia': 'Czech Republic', 'UK': 'United Kingdom',
+            'United States of America': 'United States', 'U.S.A.': 'United States',
+            'Russian Federation': 'Russia', 'Korea, Republic of': 'South Korea',
+            'Türkiye': 'Turkey', "China, People's Republic of": 'China',
+            'Viet Nam': 'Vietnam',
+        }
+        for value, expected in examples.items():
+            with self.subTest(value=value):
+                self.assertEqual(canonical_country(value), expected)
+                self.assertEqual(canonical_country(expected), expected)
+        self.assertEqual(canonical_country('Czechoslovakia'), 'Czechoslovakia')
+        self.assertEqual(canonical_country('North Korea'), 'North Korea')
+        self.assertEqual(canonical_country('Atlantis'), 'Atlantis')
+        self.assertEqual(canonical_country(pd.NA), 'Unknown')
+
+    def test_country_synonyms_merge_before_snapshots(self):
+        self.members.loc[self.members['Member Name'].eq('B'), 'Country'] = 'Slovakia'
+        self.members.loc[self.members['Member Name'].eq('C'), 'Country'] = 'Slovak Republic'
+        self.members.to_csv(self.emp, index=False)
+        for historical in (True, False):
+            with self.subTest(historical=historical):
+                members, apps = load_inputs(self.emp, self.app, historical)
+                self.assertNotIn('Slovak Republic', set(members['Country']))
+                frame = snapshot(members, apps, date(2026, 12, 1), historical, 'PhD Date', 'error')
+                counts = summary(frame)
+                self.assertEqual(counts.loc['Slovakia', 'Active members'], 2)
+                self.assertEqual(counts.loc['Slovakia', 'Scientific Juniors'], 1)
+                self.assertEqual(counts['Active members'].sum(), 5)
+                self.assertEqual(counts['Scientific Juniors'].sum(), 2)
+
+    def test_conflicting_synonym_continent_overrides(self):
+        table = pd.DataFrame({'Active members': [10]}, index=['Slovakia'])
+        with self.assertRaisesRegex(ValueError, 'Conflicting continent overrides'):
+            continent_summary(table, {'Slovakia': 'Europe', 'Slovak Republic': 'Asia'})
+
+    def test_cli_all_plots_merge_country_synonyms(self):
+        self.members.loc[self.members['Member Name'].eq('B'), 'Country'] = 'Slovakia'
+        self.members.loc[self.members['Member Name'].eq('C'), 'Country'] = 'Slovak Republic'
+        # The older job also uses an alias, so history must have one scope.
+        self.members.loc[self.members['Status'].eq('Inactive'), 'Country'] = 'Slovak Republic'
+        self.members.to_csv(self.emp, index=False)
+        output = self.root / 'merged'
+        result = subprocess.run([
+            sys.executable, str(Path(__file__).with_name('JuniorPlotSuite.py')),
+            str(self.emp), str(self.app), '--date', '2026-12-01',
+            '--years', '2', '--output-dir', str(output),
+        ], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for folder in ('history', 'pies'):
+            paths = list((output / folder).glob('*.png'))
+            self.assertEqual(len(paths), 4)
+            self.assertEqual(len([p for p in paths if p.name.startswith('slovakia_')]), 1)
+            self.assertFalse(any(p.name.startswith('slovak_republic_') for p in paths))
+        history = pd.read_csv(output / 'history' / 'counts.csv')
+        self.assertEqual(set(history['Scope']), {'ALICE total', 'France', 'Slovakia', 'Japan'})
+        bars = pd.read_csv(output / 'bars' / 'country_counts.csv', index_col=0)
+        self.assertEqual(bars.loc['Slovakia', 'Active members'], 2)
+        self.assertEqual(bars.loc['Slovakia', 'Scientific Juniors'], 1)
+        regions = pd.read_csv(output / 'bars' / 'continent_counts.csv', index_col=0)
+        self.assertEqual(regions.loc['Europe', 'Active members'], 4)
+        self.assertEqual(regions.loc['ALICE total', 'Active members'], 5)
 
     def test_cli_all_plots(self):
         output = self.root / 'plots'

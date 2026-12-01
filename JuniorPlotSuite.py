@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Batch membership plots from ALICE Glance employment/appointment exports."""
 import argparse
+import colorsys
 from datetime import date
 import hashlib
 import json
@@ -11,6 +12,7 @@ import warnings
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
+from matplotlib.colors import to_hex, to_rgb
 from matplotlib.patches import Patch
 from matplotlib.ticker import AutoMinorLocator, MaxNLocator, PercentFormatter
 import numpy as np
@@ -21,6 +23,45 @@ from JuniorData import normalize, read_csv, parse_dates, valid_on, reference_dat
 CATEGORIES = ('BSc', 'MSc', 'PhD', 'Postdoc')
 COLORS = dict(zip(CATEGORIES, ('#1f77b4', '#ff7f0e', '#2ca02c', '#d62728')))
 MEMBERS_COLOR = '#aab7c4'
+
+
+def pie_palette(categories):
+    """One shared palette with scientific colors reserved and no reuse."""
+    palette = dict(COLORS)
+    used = {to_hex(color) for color in palette.values()} | {'#7f7f7f'}
+    candidates = list(dict.fromkeys(
+        to_hex(color)
+        for name in ('tab10', 'tab20b', 'tab20c', 'tab20')
+        for color in plt.get_cmap(name).colors
+        if to_hex(color) not in used
+    ))
+    # Start with purple, brown, pink, olive and cyan, rather than pale
+    # versions of the blue/orange/green/red scientific categories.
+    preferred = iter(('#9467bd', '#8c564b', '#e377c2', '#bcbd22', '#17becf'))
+    generated = 0
+    for cat in sorted(set(categories) - set(palette) - {'Other'}):
+        color = next(preferred, None)
+        if color is not None:
+            candidates.remove(color)
+        elif candidates:
+            # Prefer colors separated from all categories already assigned.
+            def separation(color):
+                rgb = np.array(to_rgb(color))
+                return min(np.sum((rgb - to_rgb(other)) ** 2) for other in used)
+            color = max(candidates, key=separation)
+            candidates.remove(color)
+        else:
+            # Large category sets must not wrap around and reuse the palette.
+            while True:
+                hue = (generated * .618033988749895) % 1
+                generated += 1
+                color = to_hex(colorsys.hsv_to_rgb(hue, .65, .85))
+                if color not in used:
+                    break
+        palette[cat] = color
+        used.add(color)
+    palette['Other'] = '#7f7f7f'
+    return palette
 
 
 def category(value):
@@ -365,10 +406,7 @@ def main():
             # Small OTHER categories are grouped globally, never independently by country.
             small = set(global_cats[(global_cats <= 5) & ~global_cats.index.isin(CATEGORIES)].index)
             other_cats = sorted(set(global_cats.index) - set(CATEGORIES) - small - {'Other'})
-            palette = dict(COLORS)
-            for i, cat in enumerate(other_cats):
-                palette[cat] = plt.get_cmap('tab20')(i % 20)
-            palette['Other'] = '#7f7f7f'
+            palette = pie_palette(other_cats)
             pie_plot(current, 'ALICE total', args.date, out / 'pies' / 'all.png', palette, small)
             for country in countries:
                 pie_plot(current.loc[current['Country'].eq(country)], country, args.date, out / 'pies' / (filename(country) + '.png'), palette, small)

@@ -37,7 +37,7 @@ def category(value):
     return None
 
 
-def load_inputs(employment, appointment, history):
+def load_inputs(employment, appointment, history, ambiguous_names='error'):
     required = {'Member Name', 'Country', 'Category'}
     app_required = {'Member', 'Appointment'}
     required |= {'Start Date', 'End Date'} if history else {'Status'}
@@ -50,17 +50,24 @@ def load_inputs(employment, appointment, history):
     # Keep punctuation in names: avoid conflating O'Neil with O Neil.
     for frame, name_col in ((members, 'Member Name'), (apps, 'Member')):
         frame['_name'] = frame[name_col].fillna('').str.normalize('NFKC').str.casefold()
-        frame.drop(frame.index[frame['_name'].eq('')], inplace=True)
+    members = members.loc[members['_name'].ne('')].copy()
+    apps = apps.loc[apps['_name'].ne('')].copy()
     members['_person'] = 'name:' + members['_name']
+    ambiguous = set()
     if 'Person ID' in members:
         ids = members['Person ID'].fillna('')
         known = members.loc[ids.ne(''), ['_name', 'Person ID']].drop_duplicates()
-        ambiguous = known.groupby('_name')['Person ID'].nunique()
-        if ambiguous.gt(1).any():
-            raise ValueError('Ambiguous member names with different Person IDs; appointment matching requires an unambiguous name.')
-        lookup = known.drop_duplicates('_name').set_index('_name')['Person ID']
+        counts = known.groupby('_name')['Person ID'].nunique()
+        ambiguous = set(counts[counts.gt(1)].index)
+        if ambiguous and ambiguous_names == 'error':
+            raise ValueError('Ambiguous member names with different Person IDs; appointment matching requires an unambiguous name. Use --ambiguous-names skip to exclude their Junior appointments while retaining members with known Person IDs.')
+        lookup = known.loc[~known['_name'].isin(ambiguous)].drop_duplicates('_name').set_index('_name')['Person ID']
         ids = ids.mask(ids.eq(''), members['_name'].map(lookup)).fillna('')
         members.loc[ids.ne(''), '_person'] = 'id:' + ids[ids.ne('')]
+        unresolved = members['_name'].isin(ambiguous) & ids.eq('')
+        if unresolved.any():
+            warnings.warn(f'Skipping {int(unresolved.sum())} employment rows with an ambiguous name and no Person ID; these rows cannot be deduplicated safely.', stacklevel=2)
+            members = members.loc[~unresolved].copy()
     members['Country'] = members['Country'].fillna('').replace('', 'Unknown')
     # Coalesce case/whitespace variants of the same country.
     country_names = {}
@@ -70,6 +77,10 @@ def load_inputs(employment, appointment, history):
         raise ValueError('No Junior appointments found in appointment export.')
     if not set(apps['_name']) & set(members['_name']):
         raise ValueError('No Junior appointment names match employment names.')
+    excluded = apps['_name'].isin(ambiguous)
+    if excluded.any():
+        warnings.warn(f'Skipping {int(excluded.sum())} Junior appointment rows for {apps.loc[excluded, "_name"].nunique()} ambiguous names; employment records with known Person IDs are retained in member totals. Junior counts may be underestimated.', stacklevel=2)
+        apps = apps.loc[~excluded].copy()
     return members, apps
 
 
@@ -253,13 +264,14 @@ def main():
     parser.add_argument('--only', choices=['all', 'history', 'pies', 'bars'], default='all')
     parser.add_argument('--phd-date-column', default='PhD Date')
     parser.add_argument('--postdoc-without-date', choices=['error', 'appointment'], default='error', help='Explicitly trust Junior appointment eligibility if no PhD date/<=5 category exists.')
+    parser.add_argument('--ambiguous-names', choices=['error', 'skip'], default='error', help='Skip ambiguous Junior appointments; keep members with known Person IDs in totals. Junior counts may be underestimated.')
     parser.add_argument('--continent-map', type=Path, help='JSON mapping country names to geographic areas; extends/overrides defaults.')
     args = parser.parse_args()
     if not 1 <= args.years <= args.date.year:
         parser.error('--years must be between 1 and the reference year')
     history = args.only in ('all', 'history')
     try:
-        members, apps = load_inputs(args.employment_csv, args.appointment_csv, history)
+        members, apps = load_inputs(args.employment_csv, args.appointment_csv, history, args.ambiguous_names)
         dates = reference_dates(args.date, args.years) if history else [args.date]
         snapshots = [snapshot(members, apps, d, history, args.phd_date_column, args.postdoc_without_date) for d in dates]
         current = snapshots[-1]

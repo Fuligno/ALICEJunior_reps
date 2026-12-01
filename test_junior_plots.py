@@ -9,7 +9,7 @@ import warnings
 from unittest.mock import patch
 import numpy as np
 import pandas as pd
-from JuniorPlotSuite import load_inputs, snapshot, summary, continent_summary, category, canonical_country, bar_plot, filename, COLORS, MEMBERS_COLOR
+from JuniorPlotSuite import load_inputs, snapshot, summary, continent_summary, category, canonical_country, bar_plot, filename, COLORS, MEMBERS_COLOR, pie_palette, pie_plot
 from JuniorData import reference_dates
 
 
@@ -273,6 +273,47 @@ class PlotsTest(unittest.TestCase):
                     np.testing.assert_allclose(right.get_ylim(), [0, 100])
                 finally:
                     plt.close(fig)
+
+    def test_pie_palette_reserves_scientific_colors_without_repeats(self):
+        from matplotlib.colors import to_hex
+        # Exceeds tab20 and the supplementary palettes to exercise extension.
+        others = [f'Non-scientific category {i:02}' for i in range(80)]
+        palette = pie_palette([*COLORS, 'Other', *others])
+        colors = [to_hex(c) for c in palette.values()]
+        self.assertEqual(len(colors), len(set(colors)))
+        for cat, color in COLORS.items():
+            self.assertEqual(palette[cat], color)
+        reserved = {to_hex(c) for c in COLORS.values()} | {'#7f7f7f'}
+        self.assertTrue(all(to_hex(palette[c]) not in reserved for c in others))
+        self.assertEqual(palette, pie_palette(list(reversed([*COLORS, 'Other', *others]))))
+
+    def test_pie_wedges_keep_category_colors_across_countries(self):
+        from matplotlib.colors import to_hex
+        import matplotlib.pyplot as plt
+        categories = ['Bachelor student', 'Master student', 'PhD student', 'Postdoc', 'Engineer', 'Technician', 'Other']
+        active = pd.DataFrame([
+            {'Country': country, 'Category': cat, '_junior': True}
+            for country in ('Italy', 'France') for cat in categories
+        ])
+        palette = pie_palette(categories[4:])
+        seen = {}
+        for scope in ('ALICE total', 'Italy', 'France'):
+            figures = []
+            subset = active if scope == 'ALICE total' else active.loc[active['Country'].eq(scope)]
+            with patch('JuniorPlotSuite.save', side_effect=lambda fig, path: figures.append(fig)):
+                pie_plot(subset, scope, date(2026, 12, 1), self.root / 'pie.png', palette, set())
+            fig = figures[0]
+            try:
+                ax = fig.axes[0]
+                labels = [text.get_text().rsplit(' (', 1)[0] for text in ax.get_legend().get_texts()]
+                wedges = dict(zip(labels, [to_hex(p.get_facecolor()) for p in ax.patches]))
+                self.assertEqual(len(wedges), 7)
+                self.assertEqual(len(set(wedges.values())), len(wedges))
+                for cat, color in wedges.items():
+                    self.assertEqual(color, to_hex(palette[cat]))
+                    self.assertEqual(color, seen.setdefault(cat, color))
+            finally:
+                plt.close(fig)
 
     def test_cli_excludes_currently_inactive_countries_and_stale_pngs(self):
         former = pd.DataFrame([

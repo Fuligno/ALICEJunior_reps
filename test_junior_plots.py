@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import warnings
 import pandas as pd
 from JuniorPlotSuite import load_inputs, snapshot, summary, continent_summary, category
 from JuniorData import reference_dates
@@ -64,6 +65,68 @@ class PlotsTest(unittest.TestCase):
         m, a = load_inputs(self.emp, self.app, True)
         with self.assertRaisesRegex(ValueError, 'lack PhD Date'):
             snapshot(m, a, date(2026, 12, 1), True, 'PhD Date', 'error')
+
+    def add_ambiguous_member(self):
+        duplicate = self.members.loc[self.members['Member Name'].eq('B')].copy()
+        duplicate['Person ID'] = '6'
+        self.members = pd.concat([self.members, duplicate], ignore_index=True)
+        self.members.to_csv(self.emp, index=False)
+
+    def test_ambiguous_names_require_opt_in(self):
+        self.add_ambiguous_member()
+        with self.assertRaisesRegex(ValueError, '--ambiguous-names skip'):
+            load_inputs(self.emp, self.app, True)
+
+    def test_skip_ambiguous_appointments_preserves_member_totals(self):
+        self.add_ambiguous_member()
+        for history in (True, False):
+            with self.subTest(history=history):
+                with self.assertWarnsRegex(UserWarning, 'Skipping 1 Junior appointment rows'):
+                    m, a = load_inputs(self.emp, self.app, history, 'skip')
+                frame = snapshot(m, a, date(2026, 12, 1), history, 'PhD Date', 'error')
+                self.assertEqual(len(frame), 6)
+                self.assertEqual(frame['_scientific'].sum(), 1)
+                self.assertEqual(frame.loc[frame['Member Name'].eq('B'), '_person'].nunique(), 2)
+                self.assertFalse(frame.loc[frame['Member Name'].eq('B'), '_junior'].any())
+
+    def test_skip_does_not_infer_an_ambiguous_missing_id(self):
+        self.add_ambiguous_member()
+        missing_id = self.members.loc[self.members['Member Name'].eq('B')].iloc[[0]].copy()
+        missing_id['Person ID'] = ''
+        self.members = pd.concat([self.members, missing_id], ignore_index=True)
+        self.members.to_csv(self.emp, index=False)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            m, a = load_inputs(self.emp, self.app, True, 'skip')
+        self.assertTrue(any('1 employment rows' in str(w.message) for w in caught))
+        frame = snapshot(m, a, date(2026, 12, 1), True, 'PhD Date', 'error')
+        self.assertEqual(len(frame), 6)
+
+    def test_skip_all_ambiguous_appointments_allows_zero_juniors(self):
+        self.add_ambiguous_member()
+        self.apps.loc[self.apps['Member'].eq('B')].to_csv(self.app, index=False)
+        with self.assertWarns(UserWarning):
+            m, a = load_inputs(self.emp, self.app, True, 'skip')
+        self.assertTrue(a.empty)
+        frame = snapshot(m, a, date(2026, 12, 1), True, 'PhD Date', 'error')
+        self.assertEqual(len(frame), 6)
+        self.assertEqual(frame['_junior'].sum(), 0)
+
+    def test_cli_skips_ambiguous_names(self):
+        self.add_ambiguous_member()
+        output = self.root / 'skipped'
+        result = subprocess.run([
+            sys.executable, str(Path(__file__).with_name('JuniorPlotSuite.py')),
+            str(self.emp), str(self.app), '--date', '2026-12-01',
+            '--ambiguous-names', 'skip', '--only', 'history', '--years', '1',
+            '--output-dir', str(output),
+        ], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('Skipping 1 Junior appointment rows', result.stderr)
+        history = pd.read_csv(output / 'history' / 'counts.csv')
+        total = history.loc[history['Scope'].eq('ALICE total')].iloc[0]
+        self.assertEqual(total['Active members'], 6)
+        self.assertEqual(total['Scientific Juniors'], 1)
 
     def test_aggregation_and_percent_denominators(self):
         m, a = load_inputs(self.emp, self.app, True)

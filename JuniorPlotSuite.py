@@ -69,7 +69,9 @@ def load_inputs(employment, appointment, history, ambiguous_names='error'):
             warnings.warn(f'Skipping {int(unresolved.sum())} employment rows with an ambiguous name and no Person ID; these rows cannot be deduplicated safely.', stacklevel=2)
             members = members.loc[~unresolved].copy()
     members['Country'] = members['Country'].fillna('').replace('', 'Unknown')
-    # Coalesce case/whitespace variants of the same country.
+    # Canonicalize BEFORE any snapshot, country enumeration or aggregation.
+    members['Country'] = members['Country'].map(canonical_country)
+    # Also coalesce case/whitespace variants of unrecognized country names.
     country_names = {}
     members['Country'] = members['Country'].map(lambda c: country_names.setdefault(normalize(c), c))
     apps = apps.loc[apps['Appointment'].map(normalize).isin(JUNIOR_APPOINTMENTS)].copy()
@@ -145,13 +147,56 @@ CONTINENT_COUNTRIES = {
 CONTINENTS = {normalize(c): region for region, countries in CONTINENT_COUNTRIES.items() for c in countries.split('|')}
 
 
+# Explicit synonyms only: never use fuzzy matching or merge historical states
+# (e.g. Czechoslovakia) into a present-day country.
+COUNTRY_SYNONYMS = {
+    'Slovakia': ('Slovak Republic',),
+    'Czech Republic': ('Czechia',),
+    'United Kingdom': ('UK', 'U.K.', 'United Kingdom of Great Britain and Northern Ireland'),
+    'United States': ('United States of America', 'USA', 'U.S.A.', 'US', 'U.S.'),
+    'Russia': ('Russian Federation',),
+    'South Korea': ('Korea', 'Republic of Korea', 'Korea, Republic of'),
+    'Turkey': ('Türkiye', 'Turkiye'),
+    'China': ('China, People’s Republic of', "China, People's Republic of", "People's Republic of China", 'People’s Republic of China'),
+    'Iran': ('Iran, Islamic Republic of', 'Islamic Republic of Iran'),
+    'Moldova': ('Republic of Moldova', 'Moldova, Republic of'),
+    'Bolivia': ('Bolivia, Plurinational State of', 'Plurinational State of Bolivia'),
+    'Venezuela': ('Venezuela, Bolivarian Republic of', 'Bolivarian Republic of Venezuela'),
+    'Vietnam': ('Viet Nam',),
+}
+COUNTRY_LABELS = {
+    normalize(c): c
+    for countries in CONTINENT_COUNTRIES.values() for c in countries.split('|')
+}
+COUNTRY_LABELS.update({
+    normalize(alias): canonical
+    for canonical, aliases in COUNTRY_SYNONYMS.items()
+    for alias in (canonical, *aliases)
+})
+
+
+def canonical_country(value):
+    """Give known synonyms one stable label for every plot and CSV summary."""
+    if pd.isna(value) or not str(value).strip():
+        return 'Unknown'
+    label = ' '.join(str(value).split())
+    return COUNTRY_LABELS.get(normalize(label), label)
+
+
 def continent_summary(table, overrides):
     lookup = dict(CONTINENTS)
-    lookup.update({normalize(k): v for k, v in overrides.items()})
-    missing = [c for c in table.index if normalize(c) not in lookup]
+    canonical_overrides = {}
+    for country, region in overrides.items():
+        key = normalize(canonical_country(country))
+        if key in canonical_overrides and canonical_overrides[key] != region:
+            raise ValueError(f'Conflicting continent overrides for {canonical_country(country)}.')
+        canonical_overrides[key] = region
+    lookup.update(canonical_overrides)
+    keys = [normalize(canonical_country(c)) for c in table.index]
+    missing = [c for c, key in zip(table.index, keys) if key not in lookup]
     if missing:
         raise ValueError('Unmapped countries for continent aggregation: ' + ', '.join(missing) + '. Supply --continent-map JSON (country: continent).')
-    regional = table.groupby([lookup[normalize(c)] for c in table.index]).sum()
+    regional = table.groupby([lookup[key] for key in keys]).sum()
     regional = regional.sort_values('Active members', ascending=False, kind='stable')
     return pd.concat([pd.DataFrame([table.sum()], index=['ALICE total']), regional])
 

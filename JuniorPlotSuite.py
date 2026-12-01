@@ -206,6 +206,18 @@ def filename(country):
     return slug + '_' + hashlib.sha256(country.encode()).hexdigest()[:8]
 
 
+def prune_country_plots(directory, countries, known_countries):
+    """Remove obsolete generated country PNGs, retaining unrelated files."""
+    keep = {filename(c) + '.png' for c in countries}
+    candidates = set(known_countries)
+    for canonical, aliases in COUNTRY_SYNONYMS.items():
+        candidates.update((canonical, *aliases))
+    for country in candidates:
+        name = filename(country) + '.png'
+        if name not in keep:
+            (directory / name).unlink(missing_ok=True)
+
+
 def root_style(ax, right=False):
     ax.tick_params(which='both', direction='in', top=True, right=right, labelsize=12)
     ax.tick_params(which='major', length=7)
@@ -272,19 +284,27 @@ def bar_plot(table, when, path, percentages=False, regions=False):
     x = np.arange(len(table))
     ax.bar(x - .19, table['Active members'], width=.36, color=MEMBERS_COLOR, edgecolor='black', linewidth=.5)
     handles = [Patch(facecolor=MEMBERS_COLOR, edgecolor='black', label='Active members')]
-    ax.set_ylim(0, max(1, table['Active members'].max()) * 1.5)
+    count_limit = max(1, table['Active members'].max()) * 1.5
+    ax.set_ylim(0, count_limit)
     ax.yaxis.set_major_locator(MaxNLocator(integer=True))
     ax.set_ylabel('Active members', fontsize=14)
     if percentages:
-        other = ax.twinx()
+        # Draw both bars on ONE axes. A twinx axes over an inset can cover
+        # the member bars with its background on some Matplotlib versions.
+        # Map the percentage scale to the same vertical plotting extent.
+        other = ax.secondary_yaxis('right', functions=(
+            lambda count: 100 * count / count_limit,
+            lambda percent: percent * count_limit / 100,
+        ))
         root_style(other)
-        other.set_ylim(0, 100)
         other.yaxis.set_major_formatter(PercentFormatter(100))
         other.set_ylabel('Scientific Juniors (% of active members)', fontsize=14)
         bottom = np.zeros(len(table))
         for cat in CATEGORIES:
             values = (100 * table[cat] / table['Active members'].replace(0, np.nan)).fillna(0).to_numpy()
-            other.bar(x + .19, values, bottom=bottom, width=.36, color=COLORS[cat], edgecolor='black', linewidth=.4)
+            ax.bar(x + .19, values * count_limit / 100,
+                   bottom=bottom * count_limit / 100, width=.36,
+                   color=COLORS[cat], edgecolor='black', linewidth=.4)
             bottom += values
             handles.append(Patch(facecolor=COLORS[cat], label=cat))
     else:
@@ -322,7 +342,10 @@ def main():
         current = snapshots[-1]
         if current.empty:
             raise ValueError('No active members on reference date.')
-        countries = sorted(members['Country'].unique(), key=str.casefold)
+        # Select country outputs using the final reference-date snapshot.
+        # Global history still describes the full collaboration on each date.
+        countries = sorted(current['Country'].unique(), key=str.casefold)
+        known_countries = set(members['Country'])
         out = args.output_dir
         if history:
             records = []
@@ -336,6 +359,7 @@ def main():
             combined.to_csv(out / 'history' / 'counts.csv', index=False)
             for scope, table in combined.groupby('Scope', sort=False):
                 history_plot(table, scope, args.date, out / 'history' / ('all.png' if scope == 'ALICE total' else filename(scope) + '.png'))
+            prune_country_plots(out / 'history', countries, known_countries)
         if args.only in ('all', 'pies'):
             global_cats = current.loc[current['_junior'], 'Category'].fillna('Unknown').map(lambda c: category(c) or c).value_counts()
             # Small OTHER categories are grouped globally, never independently by country.
@@ -348,6 +372,7 @@ def main():
             pie_plot(current, 'ALICE total', args.date, out / 'pies' / 'all.png', palette, small)
             for country in countries:
                 pie_plot(current.loc[current['Country'].eq(country)], country, args.date, out / 'pies' / (filename(country) + '.png'), palette, small)
+            prune_country_plots(out / 'pies', countries, known_countries)
         if args.only in ('all', 'bars'):
             tab = summary(current)
             overrides = json.loads(args.continent_map.read_text()) if args.continent_map else {}

@@ -6,8 +6,10 @@ import sys
 import tempfile
 import unittest
 import warnings
+from unittest.mock import patch
+import numpy as np
 import pandas as pd
-from JuniorPlotSuite import load_inputs, snapshot, summary, continent_summary, category, canonical_country
+from JuniorPlotSuite import load_inputs, snapshot, summary, continent_summary, category, canonical_country, bar_plot, filename, COLORS, MEMBERS_COLOR
 from JuniorData import reference_dates
 
 
@@ -236,6 +238,82 @@ class PlotsTest(unittest.TestCase):
         last = history.loc[history['Date'].eq('2026-12-01')]
         self.assertEqual(last.loc[last['Scope'].eq('ALICE total'), 'Active members'].iloc[0], 5)
         self.assertTrue(all(p.stat().st_size > 10000 for p in output.rglob('*.png')))
+
+    def test_percentage_bars_render_beside_member_counts(self):
+        # Include a 100% stack to check the full right-axis extent, and a
+        # smaller second group so x autoscaling cannot silently shift bars.
+        from matplotlib.colors import to_rgb
+        import matplotlib.pyplot as plt
+        table = pd.DataFrame({
+            'Active members': [100, 40], 'BSc': [10, 0], 'MSc': [20, 10],
+            'PhD': [30, 0], 'Postdoc': [40, 0],
+        }, index=['Italy', 'Japan'])
+        table['Scientific Juniors'] = table[list(COLORS)].sum(axis=1)
+        for regions in (False, True):
+            with self.subTest(regions=regions):
+                figures = []
+                with patch('JuniorPlotSuite.save', side_effect=lambda fig, path: figures.append(fig)):
+                    bar_plot(table, date(2026, 12, 1), self.root / 'bars.png', True, regions)
+                fig = figures[0]
+                try:
+                    fig.canvas.draw()
+                    pixels = np.asarray(fig.canvas.buffer_rgba())
+                    ax = fig.axes[0].child_axes[0]
+                    def assert_pixel(x, y, color):
+                        px, py = ax.transData.transform((x, y))
+                        actual = pixels[pixels.shape[0] - 1 - int(py), int(px), :3] / 255
+                        np.testing.assert_allclose(actual, to_rgb(color), atol=.015)
+                    # Actual rendered pixels must contain both adjacent bars.
+                    assert_pixel(-.19, 50, MEMBERS_COLOR)
+                    assert_pixel(1 - .19, 20, MEMBERS_COLOR)
+                    upper = ax.get_ylim()[1]
+                    for pct, color in zip([5, 20, 45, 80], COLORS.values()):
+                        assert_pixel(.19, pct * upper / 100, color)
+                    right = ax.child_axes[0]
+                    np.testing.assert_allclose(right.get_ylim(), [0, 100])
+                finally:
+                    plt.close(fig)
+
+    def test_cli_excludes_currently_inactive_countries_and_stale_pngs(self):
+        former = pd.DataFrame([
+            ['F', '6', 'Canada', 'Senior', 'Inactive', '2000-01-01', '2020-12-31', ''],
+        ], columns=self.members.columns)
+        pd.concat([self.members, former], ignore_index=True).to_csv(self.emp, index=False)
+        output = self.root / 'filtered'
+        for folder in ('history', 'pies'):
+            target = output / folder
+            target.mkdir(parents=True)
+            (target / (filename('Canada') + '.png')).write_bytes(b'old generated plot')
+            (target / 'my_notes.png').write_bytes(b'unrelated file')
+        result = subprocess.run([
+            sys.executable, str(Path(__file__).with_name('JuniorPlotSuite.py')),
+            str(self.emp), str(self.app), '--date', '2026-12-01',
+            '--years', '20', '--output-dir', str(output),
+        ], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for folder in ('history', 'pies'):
+            self.assertFalse((output / folder / (filename('Canada') + '.png')).exists())
+            self.assertTrue((output / folder / 'my_notes.png').exists())
+            # Japan has active members and zero Juniors: it must still be kept.
+            self.assertTrue((output / folder / (filename('Japan') + '.png')).exists())
+        history = pd.read_csv(output / 'history' / 'counts.csv')
+        self.assertNotIn('Canada', set(history['Scope']))
+        self.assertEqual(set(history['Scope']), {'ALICE total', 'Italy', 'France', 'Japan'})
+        # The global ALICE history retains the actual membership of each year.
+        past = history.loc[history['Scope'].eq('ALICE total') & history['Year'].eq(2010)]
+        self.assertEqual(past['Active members'].iloc[0], 3)
+        for name in ('country_counts.csv', 'continent_counts.csv'):
+            bars = pd.read_csv(output / 'bars' / name, index_col=0)
+            self.assertNotIn('Canada', bars.index)
+            self.assertNotIn('North America', bars.index)
+        # Snapshot-only mode must apply the same filter without date history.
+        result = subprocess.run([
+            sys.executable, str(Path(__file__).with_name('JuniorPlotSuite.py')),
+            str(self.emp), str(self.app), '--date', '2026-12-01',
+            '--only', 'pies', '--output-dir', str(output),
+        ], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((output / 'pies' / (filename('Canada') + '.png')).exists())
 
 
 if __name__ == '__main__':

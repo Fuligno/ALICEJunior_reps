@@ -135,7 +135,7 @@ def summary(active):
 # Explicit geographic policy: UN M49-style placement (Russia in Europe;
 # Turkey, Cyprus, Armenia, Azerbaijan, Georgia, Kazakhstan in Asia).
 CONTINENT_COUNTRIES = {
-    'Europe': 'Albania|Austria|Belarus|Belgium|Bulgaria|Croatia|Czech Republic|Czechia|Denmark|Estonia|Finland|France|Germany|Greece|Hungary|Iceland|Ireland|Italy|Latvia|Lithuania|Luxembourg|Malta|Montenegro|Netherlands|North Macedonia|Norway|Poland|Portugal|Romania|Russia|Russian Federation|Serbia|Slovakia|Slovenia|Spain|Sweden|Switzerland|Ukraine|United Kingdom|UK|United Kingdom of Great Britain and Northern Ireland|Bosnia and Herzegovina|Moldova',
+    'Europe': 'Albania|Austria|Belarus|Belgium|Bulgaria|Croatia|Czech Republic|Czechia|Denmark|Estonia|Finland|France|Germany|Greece|Hungary|Iceland|Ireland|Italy|Latvia|Lithuania|Luxembourg|Malta|Montenegro|Netherlands|North Macedonia|Norway|Poland|Portugal|Romania|Russia|Russian Federation|Serbia|Slovakia|Slovak Republic|Slovenia|Spain|Sweden|Switzerland|Ukraine|United Kingdom|UK|United Kingdom of Great Britain and Northern Ireland|Bosnia and Herzegovina|Moldova',
     'Asia': 'Armenia|Azerbaijan|Bangladesh|China|China, People’s Republic of|Cyprus|Georgia|India|Indonesia|Iran|Israel|Japan|Kazakhstan|Korea|South Korea|Republic of Korea|Korea, Republic of|Malaysia|Mongolia|Nepal|Pakistan|Philippines|Saudi Arabia|Singapore|Sri Lanka|Taiwan|Thailand|Turkey|Türkiye|Turkiye|Uzbekistan|Vietnam',
     'Africa': 'Algeria|Egypt|Ghana|Kenya|Madagascar|Morocco|Nigeria|South Africa|Tunisia|Zambia|Zimbabwe',
     'North America': 'Canada|Cuba|Mexico|United States|United States of America|USA|Costa Rica',
@@ -150,7 +150,7 @@ def continent_summary(table, overrides):
     lookup.update({normalize(k): v for k, v in overrides.items()})
     missing = [c for c in table.index if normalize(c) not in lookup]
     if missing:
-        raise ValueError('Unmapped countries: ' + ', '.join(missing) + '. Supply --continent-map JSON (country: continent).')
+        raise ValueError('Unmapped countries for continent aggregation: ' + ', '.join(missing) + '. Supply --continent-map JSON (country: continent).')
     regional = table.groupby([lookup[normalize(c)] for c in table.index]).sum()
     regional = regional.sort_values('Active members', ascending=False, kind='stable')
     return pd.concat([pd.DataFrame([table.sum()], index=['ALICE total']), regional])

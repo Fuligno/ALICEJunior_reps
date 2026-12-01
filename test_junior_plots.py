@@ -145,6 +145,20 @@ class PlotsTest(unittest.TestCase):
             self.assertEqual(category(label), expected)
         self.assertEqual(reference_dates(date(2024, 2, 29), 2), [date(2023, 2, 28), date(2024, 2, 29)])
 
+    def test_slovak_republic_continent_alias(self):
+        table = pd.DataFrame({
+            'Active members': [10, 20, 5],
+            'Scientific Juniors': [4, 6, 2],
+        }, index=['Slovak Republic', 'Slovakia', 'Japan'])
+        regions = continent_summary(table, {})
+        self.assertEqual(regions.loc['Europe', 'Active members'], 30)
+        self.assertEqual(regions.loc['Europe', 'Scientific Juniors'], 10)
+        self.assertEqual(regions.loc['ALICE total', 'Active members'], 35)
+        # Grouping for continent plots does not rename dataset country labels.
+        self.assertEqual(table.index.tolist(), ['Slovak Republic', 'Slovakia', 'Japan'])
+        overridden = continent_summary(table, {'Slovak Republic': 'Custom area'})
+        self.assertEqual(overridden.loc['Custom area', 'Active members'], 10)
+
     def test_cli_all_plots(self):
         output = self.root / 'plots'
         result = subprocess.run([sys.executable, str(Path(__file__).with_name('JuniorPlotSuite.py')), str(self.emp), str(self.app), '--date', '2026-12-01', '--output-dir', str(output)], capture_output=True, text=True)
